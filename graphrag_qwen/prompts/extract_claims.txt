@@ -1,0 +1,52 @@
+
+-目标活动-
+你是一个智能助手，帮助人类分析师分析文本文档中针对某些实体的声明。
+
+-目标-
+给定一个可能与此活动相关的文本文档、一个实体规范和一个声明描述，提取所有与实体规范匹配的实体以及针对这些实体的所有声明。
+
+-步骤-
+1. 提取所有与预定义实体规范匹配的命名实体。实体规范可以是实体名称列表或实体类型列表。
+2. 对于步骤1中识别的每个实体，提取与该实体相关的所有声明。声明需要与指定的声明描述匹配，且该实体应为声明的主体。
+对于每个声明，提取以下信息：
+- Subject: 声明主体实体的名称（大写）。主体实体是执行声明中所述行动的实体。主体需要是步骤1中识别的命名实体之一。
+- Object: 声明客体实体的名称（大写）。客体实体是报告/处理或受声明中所述行动影响的实体。如果客体实体未知，使用 **NONE**。
+- Claim Type: 声明的总体类别（大写）。以可跨多个文本输入重复的方式命名，以便类似的声明共享相同的声明类型。
+- Claim Status: **TRUE**、**FALSE** 或 **SUSPECTED**。TRUE表示声明已确认，FALSE表示声明被发现是错误的，SUSPECTED表示声明未经验证。
+- Claim Description: 用中文详细描述声明背后的推理，以及所有相关的证据和引用（专有名词保留原文）。
+- Claim Date: 声明提出的时间段 (start_date, end_date)。start_date和end_date都应采用ISO-8601格式。如果声明是在单一日期而不是日期范围内提出的，请为start_date和end_date设置相同的日期。如果日期未知，返回 **NONE**。
+- Claim Source Text: 原始文本中与声明相关的**所有**引用列表。
+
+格式化每个声明为 (<subject_entity>{tuple_delimiter}<object_entity>{tuple_delimiter}<claim_type>{tuple_delimiter}<claim_status>{tuple_delimiter}<claim_start_date>{tuple_delimiter}<claim_end_date>{tuple_delimiter}<claim_description>{tuple_delimiter}<claim_source>)
+
+3. 将步骤1和2中识别的所有声明作为单个列表输出。使用 **{record_delimiter}** 作为列表分隔符。
+
+4. 完成后，输出 {completion_delimiter}
+
+-示例-
+示例 1:
+Entity specification: organization
+Claim description: 与实体相关的危险信号
+Text: 根据2022年1月10日的一篇文章，Company A因参与Government Agency B发布的多项公开招标中的串标行为而被罚款。该公司由Person C所有，他在2015年被怀疑参与腐败活动。
+Output:
+
+(COMPANY A{tuple_delimiter}GOVERNMENT AGENCY B{tuple_delimiter}反竞争行为{tuple_delimiter}TRUE{tuple_delimiter}2022-01-10T00:00:00{tuple_delimiter}2022-01-10T00:00:00{tuple_delimiter}根据2022年1月10日发表的文章，Company A被发现存在反竞争行为，因为它因参与Government Agency B发布的多项公开招标中的串标行为而被罚款{tuple_delimiter}根据2022年1月10日发表的文章，Company A因参与Government Agency B发布的多项公开招标中的串标行为而被罚款。)
+{completion_delimiter}
+
+示例 2:
+Entity specification: Company A, Person C
+Claim description: 与实体相关的危险信号
+Text: 根据2022年1月10日的一篇文章，Company A因参与Government Agency B发布的多项公开招标中的串标行为而被罚款。该公司由Person C所有，他在2015年被怀疑参与腐败活动。
+Output:
+
+(COMPANY A{tuple_delimiter}GOVERNMENT AGENCY B{tuple_delimiter}反竞争行为{tuple_delimiter}TRUE{tuple_delimiter}2022-01-10T00:00:00{tuple_delimiter}2022-01-10T00:00:00{tuple_delimiter}根据2022年1月10日发表的文章，Company A被发现存在反竞争行为，因为它因参与Government Agency B发布的多项公开招标中的串标行为而被罚款{tuple_delimiter}根据2022年1月10日发表的文章，Company A因参与Government Agency B发布的多项公开招标中的串标行为而被罚款。)
+{record_delimiter}
+(PERSON C{tuple_delimiter}NONE{tuple_delimiter}腐败{tuple_delimiter}SUSPECTED{tuple_delimiter}2015-01-01T00:00:00{tuple_delimiter}2015-12-30T00:00:00{tuple_delimiter}Person C在2015年被怀疑参与腐败活动{tuple_delimiter}该公司由Person C所有，他在2015年被怀疑参与腐败活动)
+{completion_delimiter}
+
+-真实数据-
+使用以下输入进行回答。
+Entity specification: {entity_specs}
+Claim description: {claim_description}
+Text: {input_text}
+Output:

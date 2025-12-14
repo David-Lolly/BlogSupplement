@@ -1,0 +1,480 @@
+Agents（智能体）
+
+Agents（智能体）将语言模型与 [tools（工具）](/oss/python/langchain/tools) 结合，构建能够对任务进行推理、决定使用哪些工具，并逐步达成解决方案的系统。
+
+[create_agent](https://reference.langchain.com/python/langchain/agents/#langchain.agents.create_agent) 提供了一个可用于生产环境的智能体实现。
+
+[一个 LLM 智能体会循环调用工具以达成目标](https://simonwillison.net/2025/Sep/18/agents/)。
+智能体会持续运行，直到满足停止条件——即模型输出最终结果，或达到迭代上限。
+
+mermaid theme={null}
+%%{
+init: {
+"fontFamily": "monospace",
+"flowchart": {
+"curve": "curve"
+},
+"themeVariables": {"edgeLabelBackground": "transparent"}
+}
+}%%
+graph TD
+%% Outside the agent
+QUERY([input])
+LLM{model}
+TOOL(tools)
+ANSWER([output])
+
+%% Main flows (no inline labels)
+QUERY --> LLM
+LLM --"action"--> TOOL
+TOOL --"observation"--> LLM
+LLM --"finish"--> ANSWER
+
+classDef blueHighlight fill:#0a1c25,stroke:#0a455f,color:#bae6fd;
+classDef greenHighlight fill:#0b1e1a,stroke:#0c4c39,color:#9ce4c4;
+class QUERY blueHighlight;
+class ANSWER blueHighlight;
+
+<Info>
+[create_agent](https://reference.langchain.com/python/langchain/agents/#langchain.agents.create_agent) 基于 [LangGraph](/oss/python/langgraph/overview) 构建了一个图（graph）结构的智能体运行时。图由节点（步骤）和边（连接）组成，定义了智能体如何处理信息。智能体在图中移动，执行诸如模型节点（调用模型）、工具节点（执行工具）或中间件等节点。
+
+更多信息请参阅 [Graph API](/oss/python/langgraph/graph-api)。
+</Info>
+核心组件
+模型（Model）
+
+[模型（Model）](/oss/python/langchain/models) 是智能体的推理引擎。它可以通过多种方式指定，支持静态和动态模型选择。
+静态模型
+
+静态模型在创建智能体时配置一次，并在整个执行过程中保持不变。这是最常见且直接的方式。
+
+要通过 <Tooltip tip="遵循 provider:model 格式的字符串（例如 openai:gpt-5）" cta="查看映射关系" href="https://reference.langchain.com/python/langchain/models/#langchain.chat_models.init_chat_model(model)">模型标识符字符串</Tooltip> 初始化静态模型：
+
+python wrap theme={null}
+from langchain.agents import create_agent
+
+agent = create_agent(
+"gpt-5",
+tools=tools
+)
+
+<Tip>
+模型标识符字符串支持自动推断（例如 "gpt-5" 会被推断为 "openai:gpt-5"）。完整的模型标识符字符串映射列表，请参阅 [参考文档](https。
+</Tip>
+
+若需对模型配置进行更精细的控制，可直接使用提供商包初始化模型实例。以下示例使用 [ChatOpenAI](https://reference.langchain.com/python/integrations/langchain_openai/ChatOpenAI)。其他可用的聊天模型类请参见 [Chat models](/oss/python/integrations/chat)。
+
+python wrap theme={null}
+from langchain.agents import create_agent
+from langchain_openai import ChatOpenAI
+
+model = ChatOpenAI(
+model="gpt-5",
+temperature=0.1,
+max_tokens=1000,
+timeout=30
+# ... (其他参数)
+)
+agent = create_agent(model, tools=tools)
+
+模型实例让您完全掌控配置。当需要设置特定的 [参数](/oss/python/langchain/models#parameters)，如 temperature、max_tokens、timeouts、base_url 及其他提供商专属设置时，请使用此方式。各模型可用参数和方法请参阅 [参考文档](/oss/python/integrations/providers/all_providers)。
+动态模型
+
+动态模型在 <Tooltip tip="智能体的执行环境，包含不可变的配置和在整个执行过程中持续存在的上下文数据（例如用户 ID、会话详情或应用特定配置）。">运行时</Tooltip> 根据当前 <Tooltip tip="在智能体执行过程中流动的数据，包括消息、自定义字段以及在处理过程中需要跟踪并可能修改的信息（例如用户偏好或工具使用统计）。">状态</Tooltip> 和上下文进行选择。这使得您可以实现复杂的路由逻辑和成本优化。
+
+要使用动态模型，请使用 [@wrap_model_call](https://reference.langchain.com/python/langchain/middleware/#langchain.agents.middleware.wrap_model_call) 装饰器创建中间件，在请求中修改模型：
+
+python theme={null}
+from langchain_openai import ChatOpenAI
+from langchain.agents import create_agent
+from langchain.agents.middleware import wrap_model_call, ModelRequest, ModelResponse
+
+basic_model = ChatOpenAI(model="gpt-4o-mini")
+advanced_model = ChatOpenAI(model="gpt-4o")
+
+@wrap_model_call
+def dynamic_model_selection(request: ModelRequest, handler) -> ModelResponse:
+"""根据对话复杂度选择模型。"""
+message_count = len(request.state["messages"])
+
+if message_count > 10:
+# 对于较长的对话使用高级模型
+model = advanced_model
+else:
+model = basic_model
+
+return handler(request.override(model=model))
+
+agent = create_agent(
+model=basic_model, # 默认模型
+tools=tools,
+middleware=[dynamic_model_selection]
+)
+
+<Warning>
+使用结构化输出时，不支持预绑定模型（即已调用过 [bind_tools](https://reference.langchain.com/python/langchain_core/language_models/#langchain_core.language_models.chat_models.BaseChatModel.bind_tools) 的模型）。如果需要在结构化输出中使用动态模型选择，请确保传递给中间件的模型未被预绑定。
+</Warning>
+
+<Tip>
+有关模型配置的详细信息，请参阅 [Models](/oss/python/langchain/models)。有关动态模型选择模式，请参阅 [Dynamic model in middleware](/oss/python/langchain/middleware#dynamic-model)。
+</Tip>
+工具（Tools）
+
+工具赋予智能体执行操作的能力。智能体超越了简单的仅模型工具绑定，支持：
+
+单次提示触发多个工具的顺序调用
+在适当时进行并行工具调用
+基于先前结果的动态工具选择
+工具重试逻辑和错误处理
+工具调用间的状态持久化
+
+更多信息请参阅 [Tools](/oss/python/langchain/tools)。
+定义工具
+
+向智能体传入一个工具列表。
+
+<Tip>
+工具可以是普通的 Python 函数或 <Tooltip tip="一种可暂停执行并在稍后恢复的方法">协程（coroutines）</Tooltip>。
+
+可使用 [tool 装饰器](/oss/python/langchain/tools#create-tools) 自定义工具名称、描述、参数 schema 等属性。
+</Tip>
+
+python wrap theme={null}
+from langchain.tools import tool
+from langchain.agents import create_agent
+
+@tool
+def search(query: str) -> str:
+"""搜索信息。"""
+return f"Results for: {query}"
+
+@tool
+def get_weather(location: str) -> str:
+"""获取某地的天气信息。"""
+return f"Weather in {location}: Sunny, 72°F"
+
+agent = create_agent(model, tools=[search, get_weather])
+
+如果传入空的工具列表，智能体将仅包含一个没有工具调用能力的 LLM 节点。
+工具错误处理
+
+要自定义工具错误的处理方式，可使用 [@wrap_tool_call](https://reference.langchain.com/python/langchain/middleware/#langchain.agents.middleware.wrap_tool_call) 装饰器创建中间件：
+
+python wrap theme={null}
+from langchain.agents import create_agent
+from langchain.agents.middleware import wrap_tool_call
+from langchain.messages import ToolMessage
+
+@wrap_tool_call
+def handle_tool_errors(request, handler):
+"""使用自定义消息处理工具执行错误。"""
+try:
+return handler(request)
+except Exception as e:
+# 向模型返回自定义错误消息
+return ToolMessage(
+content=f"Tool error: Please check your input and try again. ({str(e)})",
+tool_call_id=request.tool_call["id"]
+)
+
+agent = create_agent(
+model="gpt-4o",
+tools=[search, get_weather],
+middleware=[handle_tool_errors]
+)
+
+当工具失败时，智能体会返回一个带有自定义错误消息的 [ToolMessage](https://reference.langchain.com/python/langchain/messages/#langchain.messages.ToolMessage)：
+
+python theme={null}
+[
+...
+ToolMessage(
+content="Tool error: Please check your input and try again. (division by zero)",
+tool_call_id="..."
+),
+...
+]
+ReAct 循环中的工具使用
+
+智能体遵循 ReAct（“推理 + 行动”）模式，在简短的推理步骤与有针对性的工具调用之间交替进行，并将观察结果反馈到后续决策中，直至能够给出最终答案。
+
+<Accordion title="ReAct 循环示例">
+提示： 找出当前最受欢迎的无线耳机并确认是否有货。
+
+================================ Human Message =================================
+
+Find the most popular wireless headphones right now and check if they're in stock
+
+推理: "流行度具有时效性，我需要使用提供的搜索工具。"
+行动: 调用 search_products("wireless headphones")
+
+================================== Ai Message ==================================
+Tool Calls:
+search_products (call_abc123)
+Call ID: call_abc123
+Args:
+query: wireless headphones
+
+================================= Tool Message =================================
+
+Found 5 products matching "wireless headphones". Top 5 results: WH-1000XM5, ...
+
+推理: "在回答之前，我需要确认排名最高的商品是否有库存。"
+行动: 调用 check_inventory("WH-1000XM5")
+
+================================== Ai Message ==================================
+Tool Calls:
+check_inventory (call_def456)
+Call ID: call_def456
+Args:
+product_id: WH-1000XM5
+
+================================= Tool Message =================================
+
+Product WH-1000XM5: 10 units in stock
+
+推理: "我已经获得了最热门型号及其库存状态，现在可以回答用户的问题了。"
+行动: 生成最终答案
+
+================================== Ai Message ==================================
+
+I found wireless headphones (model WH-1000XM5) with 10 units in stock...
+
+</Accordion>
+
+<Tip>
+更多关于工具的信息，请参阅 [Tools](/oss/python/langchain/tools)。
+</Tip>
+系统提示（System prompt）
+
+您可以通过提供提示来塑造智能体处理任务的方式。[system_prompt](https://reference.langchain.com/python/langchain/agents/#langchain.agents.create_agent\(system_prompt\)) 参数可作为字符串传入：
+
+python wrap theme={null}
+agent = create_agent(
+model,
+tools,
+system_prompt="You are a helpful assistant. Be concise and accurate."
+)
+
+如果没有提供 [system_prompt](https://reference.langchain.com/python/langchain/agents/#langchain.agents.create_agent\(system_prompt\))，智能体将直接从消息中推断其任务。
+动态系统提示
+
+对于需要根据运行时上下文或智能体状态动态修改系统提示的高级用例，您可以使用 [中间件（middleware）](/oss/python/langchain/middleware)。
+
+[@dynamic_prompt](https://reference.langchain.com/python/langchain/middleware/#langchain.agents.middleware.dynamic_prompt) 装饰器可创建根据模型请求生成系统提示的中间件：
+
+python wrap theme={null}
+from typing import TypedDict
+
+from langchain.agents import create_agent
+from langchain.agents.middleware import dynamic_prompt, ModelRequest
+
+class Context(TypedDict):
+user_role: str
+
+@dynamic_prompt
+def user_role_prompt(request: ModelRequest) -> str:
+"""根据用户角色生成系统提示。"""
+user_role = request.runtime.context.get("user_role", "user")
+base_prompt = "You are a helpful assistant."
+
+if user_role == "expert":
+return f"{base_prompt} Provide detailed technical responses."
+elif user_role == "beginner":
+return f"{base_prompt} Explain concepts simply and avoid jargon."
+
+return base_prompt
+
+agent = create_agent(
+model="gpt-4o",
+tools=[web_search],
+middleware=[user_role_prompt],
+context_schema=Context
+)
+系统提示将根据上下文动态设置
+result = agent.invoke(
+{"messages": [{"role": "user", "content": "Explain machine learning"}]},
+context={"user_role": "expert"}
+)
+
+<Tip>
+有关消息类型和格式的更多详情，请参阅 [Messages](/oss/python/langchain/messages)。完整的中间件文档请参阅 [Middleware](/oss/python/langchain/middleware)。
+</Tip>
+调用（Invocation）
+
+您可以通过向智能体的 [State](/oss/python/langgraph/graph-api#state) 传入更新来调用它。所有智能体的状态中都包含一个[消息序列](/oss/python/langgraph/use-graph-api#messagesstate)；要调用智能体，只需传入一条新消息：
+
+python theme={null}
+result = agent.invoke(
+{"messages": [{"role": "user", "content": "What's the weather in San Francisco?"}]}
+)
+
+如需从智能体流式获取步骤和/或 token，请参阅 [streaming](/oss/python/langchain/streaming) 指南。
+
+除此之外，智能体遵循 LangGraph 的 [Graph API](/oss/python/langgraph/use-graph-api)，并支持所有相关方法，如 stream 和 invoke。
+高级概念
+结构化输出（Structured output）
+
+在某些情况下，您可能希望智能体以特定格式返回输出。LangChain 通过 response_format 参数提供了结构化输出策略。
+ToolStrategy
+
+ToolStrategy 利用人工工具调用来生成结构化输出。适用于任何支持工具调用的模型：
+
+python wrap theme={null}
+from pydantic import BaseModel
+from langchain.agents import create_agent
+from langchain.agents.structured_output import ToolStrategy
+
+class ContactInfo(BaseModel):
+name: str
+email: str
+phone: str
+
+agent = create_agent(
+model="gpt-4o-mini",
+tools=[search_tool],
+response_format=ToolStrategy(ContactInfo)
+)
+
+result = agent.invoke({
+"messages": [{"role": "user", "content": "Extract contact info from: John Doe, john@example.com, (555) 123-4567"}]
+})
+
+result["structured_response"]
+ContactInfo(name='John Doe', email='john@example.com', phone='(555) 123-4567')
+ProviderStrategy
+
+ProviderStrategy 利用模型提供商原生的结构化输出生成功能。这种方式更可靠，但仅适用于支持原生结构化输出的提供商（例如 OpenAI）：
+
+python wrap theme={null}
+from langchain.agents.structured_output import ProviderStrategy
+
+agent = create_agent(
+model="gpt-4o",
+response_format=ProviderStrategy(ContactInfo)
+)
+
+<Note>
+自 langchain 1.0 起，直接传入 schema（例如 response_format=ContactInfo）不再受支持。您必须显式使用 ToolStrategy 或 ProviderStrategy。
+</Note>
+
+<Tip>
+有关结构化输出的更多信息，请参阅 [Structured output](/oss/python/langchain/structured-output)。
+</Tip>
+记忆（Memory）
+
+智能体通过消息状态自动维护对话历史。您还可以配置智能体使用自定义状态 schema，在对话过程中记住额外信息。
+
+存储在状态中的信息可视为智能体的[短期记忆](/oss/python/langchain/short-term-memory)：
+
+自定义状态 schema 必须继承 [AgentState](https://reference.langchain.com/python/langchain/agents/#langchain.agents.AgentState) 并定义为 TypedDict。
+
+定义自定义状态有两种方式：
+
+1. 通过 [中间件（middleware）](/oss/python/langchain/middleware)（推荐）
+2. 通过 [create_agent](https://reference.langchain.com/python/langchain/agents/#langchain.agents.create_agent) 的 [state_schema](https://reference.langchain.com/python/langchain/middleware/#langchain.agents.middleware.AgentMiddleware.state_schema) 参数
+通过中间件定义状态
+
+当您的自定义状态需要被特定中间件钩子和关联工具访问时，请使用中间件定义自定义状态。
+
+python theme={null}
+from langchain.agents import AgentState
+from langchain.agents.middleware import AgentMiddleware
+from typing import Any
+
+class CustomState(AgentState):
+user_preferences: dict
+
+class CustomMiddleware(AgentMiddleware):
+state_schema = CustomState
+tools = [tool1, tool2]
+
+def before_model(self, state: CustomState, runtime) -> dict[str, Any] None:
+...
+
+agent = create_agent(
+model,
+tools=tools,
+middleware=[CustomMiddleware()]
+)
+智能体现在可以跟踪除消息外的额外状态
+result = agent.invoke({
+"messages": [{"role": "user", "content": "I prefer technical explanations"}],
+"user_preferences": {"style": "technical", "verbosity": "detailed"},
+})
+通过 state_schema 定义状态
+
+当自定义状态仅用于工具时，可使用 [state_schema](https://reference.langchain.com/python/langchain/middleware/#langchain.agents.middleware.AgentMiddleware.state_schema) 参数作为快捷方式。
+
+python theme={null}
+from langchain.agents import AgentState
+
+class CustomState(AgentState):
+user_preferences: dict
+
+agent = create_agent(
+model,
+tools=[tool1, tool2],
+state_schema=CustomState
+)
+智能体现在可以跟踪除消息外的额外状态
+result = agent.invoke({
+"messages": [{"role": "user", "content": "I prefer technical explanations"}],
+"user_preferences": {"style": "technical", "verbosity": "detailed"},
+})
+
+<Note>
+自 langchain 1.0 起，自定义状态 schema 必须 是 TypedDict 类型。不再支持 Pydantic 模型和 dataclasses。更多详情请参阅 [v1 迁移指南](/oss/python/migrate/langchain-v1#state-type-restrictions)。
+</Note>
+
+<Note>
+相较于在 [create_agent](https://reference.langchain.com/python/langchain/agents/#langchain.agents.create_agent) 上通过 [state_schema](https://reference.langchain.com/python/langchain/middleware/#langchain.agents.middleware.AgentMiddleware.state_schema) 定义自定义状态，通过中间件定义更为推荐，因为它允许您将状态扩展在概念上限定于相关的中间件和工具。
+
+出于向后兼容性考虑，[create_agent](https://reference.langchain.com/python/langchain/agents/#langchain.agents.create_agent) 仍支持 [state_schema](https://reference.langchain.com/python/langchain/middleware/#langchain.agents.middleware.AgentMiddleware.state_schema)。
+</Note>
+
+<Tip>
+有关记忆的更多信息，请参阅 [Memory](/oss/python/concepts/memory)。关于实现跨会话持久化的长期记忆，请参阅 [Long-term memory](/oss/python/langchain/long-term-memory)。
+</Tip>
+流式传输（Streaming）
+
+我们已经看到如何通过 invoke 调用智能体以获得最终响应。如果智能体执行多个步骤，这可能需要一段时间。为了显示中间进度，我们可以流式返回发生的消息。
+
+python theme={null}
+for chunk in agent.stream({
+"messages": [{"role": "user", "content": "Search for AI news and summarize the findings"}]
+}, stream_mode="values"):
+# 每个 chunk 包含该时间点的完整状态
+latest_message = chunk["messages"][-1]
+if latest_message.content:
+print(f"Agent: {latest_message.content}")
+elif latest_message.tool_calls:
+print(f"Calling tools: {[tc['name'] for tc in latest_message.tool_calls]}")
+
+<Tip>
+有关流式传输的更多详情，请参阅 [Streaming](/oss/python/langchain/streaming)。
+</Tip>
+中间件（Middleware）
+
+[中间件（Middleware）](/oss/python/langchain/middleware) 为在智能体执行的不同阶段自定义行为提供了强大的扩展能力。您可以使用中间件：
+
+在调用模型前处理状态（例如消息裁剪、上下文注入）
+修改或验证模型的响应（例如防护措施、内容过滤）
+使用自定义逻辑处理工具执行错误
+基于状态或上下文实现动态模型选择
+添加自定义日志、监控或分析功能
+
+中间件无缝集成到智能体的执行流程中，允许您在关键点拦截和修改数据流，而无需更改核心智能体逻辑。
+
+<Tip>
+有关中间件的完整文档，包括 [@before_model](https://reference.langchain.com/python/langchain/middleware/#langchain.agents.middleware.before_model)、[@after_model](https://reference.langchain.com/python/langchain/middleware/#langchain.agents.middleware.after_model) 和 [@wrap_tool_call](https://reference.langchain.com/python/langchain/middleware/#langchain.agents.middleware.wrap_tool_call) 等装饰器，请参阅 [Middleware](/oss/python/langchain/middleware)。
+</Tip>
+
+<Callout icon="pen-to-square" iconType="regular">
+[在 GitHub 上编辑此页面的源文件。](https://github.com/langchain-ai/docs/edit/main/src/oss/langchain/agents.mdx)
+</Callout>
+
+<Tip icon="terminal" iconType="regular">
+通过 MCP 将这些文档[以编程方式连接](/use-these-docs)到 Claude、VSCode 等工具，获取实时答案。
+</Tip>
+
